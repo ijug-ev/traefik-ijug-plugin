@@ -1,0 +1,140 @@
+package tarpit
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func testPlugin(next http.Handler) *tarpit {
+	handler, err := New(context.Background(), next, CreateConfig(), "test")
+	if err != nil {
+		panic(err)
+	}
+	return handler.(*tarpit)
+}
+
+func testRequest(remoteAddr string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	req.RemoteAddr = remoteAddr
+	return req
+}
+
+func TestFirstRequestIsTarpitted(t *testing.T) {
+	called := false
+	p := testPlugin(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, testRequest("192.0.2.10:1234"))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "15" {
+		t.Fatalf("Retry-After = %q, want 15", got)
+	}
+	if called {
+		t.Fatal("next handler was called")
+	}
+	v, ok := p.visits["192.0.2.10"]
+	if !ok || v.first.IsZero() || !v.first.Equal(v.last) {
+		t.Fatalf("stored visit = %#v, present = %v", v, ok)
+	}
+}
+
+func TestRecentRequestGetsRemainingRetryAfter(t *testing.T) {
+	first := time.Now().Add(-5 * time.Second)
+	p := testPlugin(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	p.visits["192.0.2.10"] = visit{first: first, last: first}
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, testRequest("192.0.2.10:1234"))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "10" {
+		t.Fatalf("Retry-After = %q, want 10", got)
+	}
+	if got := p.visits["192.0.2.10"].first; !got.Equal(first) {
+		t.Fatalf("first timestamp changed: got %v, want %v", got, first)
+	}
+}
+
+func TestOldFirstRequestIsRouted(t *testing.T) {
+	first := time.Now().Add(-16 * time.Second)
+	p := testPlugin(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusNoContent)
+	}))
+	p.visits["192.0.2.10"] = visit{first: first, last: first}
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, testRequest("192.0.2.10:1234"))
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	v := p.visits["192.0.2.10"]
+	if !v.first.Equal(first) {
+		t.Fatalf("first timestamp changed: got %v, want %v", v.first, first)
+	}
+	if !v.last.After(first) {
+		t.Fatalf("last timestamp was not updated: %v", v.last)
+	}
+}
+
+func TestCleanupRemovesOnlyExpiredVisits(t *testing.T) {
+	now := time.Now()
+	p := testPlugin(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusNoContent)
+	}))
+	p.visits["192.0.2.20"] = visit{first: now.Add(-48 * time.Hour), last: now.Add(-entryTTL)}
+	p.visits["192.0.2.10"] = visit{first: now.Add(-16 * time.Second), last: now.Add(-time.Hour)}
+
+	p.ServeHTTP(httptest.NewRecorder(), testRequest("192.0.2.10:1234"))
+
+	if _, ok := p.visits["192.0.2.20"]; ok {
+		t.Fatal("expired visit was not removed")
+	}
+	if _, ok := p.visits["192.0.2.10"]; !ok {
+		t.Fatal("active visit was removed")
+	}
+}
+
+func TestExpiredCurrentRequestStartsOver(t *testing.T) {
+	first := time.Now().Add(-48 * time.Hour)
+	p := testPlugin(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	p.visits["192.0.2.10"] = visit{first: first, last: first}
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, testRequest("192.0.2.10:1234"))
+
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "15" {
+		t.Fatalf("status = %d, Retry-After = %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if got := p.visits["192.0.2.10"].first; !got.After(first) {
+		t.Fatalf("first timestamp = %v, want a new timestamp", got)
+	}
+}
+
+func TestRetryAfterRoundsUp(t *testing.T) {
+	rec := httptest.NewRecorder()
+	reject(rec, time.Millisecond)
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+}
+
+func TestRemoteIP(t *testing.T) {
+	for input, want := range map[string]string{
+		"192.0.2.10:1234":    "192.0.2.10",
+		"[2001:db8::1]:1234": "2001:db8::1",
+		"2001:db8::1":        "2001:db8::1",
+	} {
+		if got := remoteIP(input); got != want {
+			t.Errorf("remoteIP(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
