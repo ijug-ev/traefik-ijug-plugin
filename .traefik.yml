@@ -1,6 +1,6 @@
 displayName: IP Tarpit
 type: middleware
-import: traefik-ijug-plugin
+import: git.ijug.eu/ijug-ev/traefik-ijug-plugin
 summary: Tarpits new IP addresses for 15 seconds
 testData: {}
 runtimeVersion: v2
