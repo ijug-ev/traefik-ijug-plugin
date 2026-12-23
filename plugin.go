@@ -61,7 +61,8 @@ func (p *tarpit) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	if !ok {
 		p.visits[ip] = visit{first: now, last: now}
 		p.mu.Unlock()
-		p.reject(rw, ip, tarpitFor)
+		os.Stderr.WriteString("Initial request " + ip + "\n")
+		p.reject(rw, tarpitFor)
 		return
 	}
 
@@ -71,7 +72,8 @@ func (p *tarpit) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	p.mu.Unlock()
 
 	if elapsed < tarpitFor {
-		p.reject(rw, ip, tarpitFor-elapsed)
+		os.Stderr.WriteString("Early request " + ip + "\n")
+		p.reject(rw, tarpitFor-elapsed)
 		return
 	}
 
@@ -86,10 +88,9 @@ func remoteIP(remoteAddr string) string {
 	return host
 }
 
-func (p *tarpit) reject(rw http.ResponseWriter, ip string, wait time.Duration) {
+func (p *tarpit) reject(rw http.ResponseWriter, wait time.Duration) {
 	seconds := int((wait + time.Second - 1) / time.Second)
 	rw.Header().Set("Retry-After", strconv.Itoa(seconds))
-	os.Stderr.WriteString("Initial request " + ip + "\n")
 	if strings.TrimSpace(p.html) != "" {
 		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
 		rw.WriteHeader(http.StatusTooManyRequests)

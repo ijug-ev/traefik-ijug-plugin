@@ -28,31 +28,6 @@ func testRequest(remoteAddr string) *http.Request {
 	return req
 }
 
-func captureStderr(t *testing.T, fn func()) string {
-	t.Helper()
-	old := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = w
-	defer func() {
-		os.Stderr = old
-		_ = r.Close()
-		_ = w.Close()
-	}()
-	fn()
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = old
-	output, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(output)
-}
-
 func TestFirstRequestIsTarpitted(t *testing.T) {
 	called := false
 	p := testPlugin(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
@@ -120,37 +95,44 @@ func TestWhitespaceHTMLUsesDefaultResponse(t *testing.T) {
 }
 
 func TestLogsOnlyOn429(t *testing.T) {
-	const ip = "192.0.2.10"
-	for _, tc := range []struct {
-		name       string
-		first      time.Time
-		wantStatus int
-		wantLog    string
-	}{
-		{name: "initial request", wantStatus: http.StatusTooManyRequests, wantLog: "Initial request 192.0.2.10\n"},
-		{name: "recent request", first: time.Now().Add(-5 * time.Second), wantStatus: http.StatusTooManyRequests, wantLog: "Initial request 192.0.2.10\n"},
-		{name: "routed request", first: time.Now().Add(-16 * time.Second), wantStatus: http.StatusNoContent},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := testPlugin(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
-				rw.WriteHeader(http.StatusNoContent)
-			}))
-			if !tc.first.IsZero() {
-				p.visits[ip] = visit{first: tc.first, last: tc.first}
-			}
-			rec := httptest.NewRecorder()
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	defer func() {
+		os.Stderr = old
+		_ = r.Close()
+		_ = w.Close()
+	}()
 
-			output := captureStderr(t, func() {
-				p.ServeHTTP(rec, testRequest(ip+":1234"))
-			})
+	p := testPlugin(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusNoContent)
+	}))
+	now := time.Now()
+	p.visits["192.0.2.20"] = visit{first: now.Add(-16 * time.Second), last: now}
+	p.visits["192.0.2.30"] = visit{first: now.Add(-5 * time.Second), last: now}
 
-			if rec.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
-			}
-			if output != tc.wantLog {
-				t.Fatalf("log = %q, want %q", output, tc.wantLog)
-			}
-		})
+	p.ServeHTTP(httptest.NewRecorder(), testRequest("192.0.2.10:1234"))
+	p.ServeHTTP(httptest.NewRecorder(), testRequest("192.0.2.30:1234"))
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, testRequest("192.0.2.20:1234"))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = old
+	output, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Initial request 192.0.2.10\nEarly request 192.0.2.30\n"
+	if string(output) != want {
+		t.Fatalf("log = %q, want %q", output, want)
 	}
 }
 
@@ -232,9 +214,7 @@ func TestExpiredCurrentRequestStartsOver(t *testing.T) {
 func TestRetryAfterRoundsUp(t *testing.T) {
 	rec := httptest.NewRecorder()
 	p := testPlugin(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	captureStderr(t, func() {
-		p.reject(rec, "192.0.2.10", time.Millisecond)
-	})
+	p.reject(rec, time.Millisecond)
 	if got := rec.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)
 	}
