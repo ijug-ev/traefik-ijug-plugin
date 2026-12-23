@@ -9,7 +9,11 @@ import (
 )
 
 func testPlugin(next http.Handler) *tarpit {
-	handler, err := New(context.Background(), next, CreateConfig(), "test")
+	return testPluginWithConfig(CreateConfig(), next)
+}
+
+func testPluginWithConfig(config *Config, next http.Handler) *tarpit {
+	handler, err := New(context.Background(), next, config, "test")
 	if err != nil {
 		panic(err)
 	}
@@ -38,9 +42,53 @@ func TestFirstRequestIsTarpitted(t *testing.T) {
 	if called {
 		t.Fatal("next handler was called")
 	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want plain text", got)
+	}
+	if got := rec.Body.String(); got != "Too Many Requests\n" {
+		t.Fatalf("body = %q, want default response", got)
+	}
 	v, ok := p.visits["192.0.2.10"]
 	if !ok || v.first.IsZero() || !v.first.Equal(v.last) {
 		t.Fatalf("stored visit = %#v, present = %v", v, ok)
+	}
+}
+
+func TestHTMLResponse(t *testing.T) {
+	const page = `<!doctype html><html><body><h1>Bitte warten</h1></body></html>`
+	p := testPluginWithConfig(&Config{HTML: page}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, testRequest("192.0.2.10:1234"))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want HTML", got)
+	}
+	if got := rec.Body.String(); got != page {
+		t.Fatalf("body = %q, want %q", got, page)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "15" {
+		t.Fatalf("Retry-After = %q, want 15", got)
+	}
+}
+
+func TestWhitespaceHTMLUsesDefaultResponse(t *testing.T) {
+	p := testPluginWithConfig(&Config{HTML: " \t\n"}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, testRequest("192.0.2.10:1234"))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want plain text", got)
+	}
+	if got := rec.Body.String(); got != "Too Many Requests\n" {
+		t.Fatalf("body = %q, want default response", got)
 	}
 }
 
@@ -121,7 +169,8 @@ func TestExpiredCurrentRequestStartsOver(t *testing.T) {
 
 func TestRetryAfterRoundsUp(t *testing.T) {
 	rec := httptest.NewRecorder()
-	reject(rec, time.Millisecond)
+	p := testPlugin(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	p.reject(rec, time.Millisecond)
 	if got := rec.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)
 	}

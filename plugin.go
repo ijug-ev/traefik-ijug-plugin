@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -15,7 +16,9 @@ const (
 )
 
 // Config is the plugin configuration.
-type Config struct{}
+type Config struct {
+	HTML string `json:"html,omitempty" yaml:"html,omitempty" toml:"html,omitempty" mapstructure:"html"`
+}
 
 // CreateConfig creates the default plugin configuration.
 func CreateConfig() *Config { return &Config{} }
@@ -29,11 +32,16 @@ type tarpit struct {
 	next   http.Handler
 	mu     sync.Mutex
 	visits map[string]visit
+	html   string
 }
 
 // New creates the Traefik middleware.
-func New(_ context.Context, next http.Handler, _ *Config, _ string) (http.Handler, error) {
-	return &tarpit{next: next, visits: make(map[string]visit)}, nil
+func New(_ context.Context, next http.Handler, config *Config, _ string) (http.Handler, error) {
+	var html string
+	if config != nil {
+		html = config.HTML
+	}
+	return &tarpit{next: next, visits: make(map[string]visit), html: html}, nil
 }
 
 // ServeHTTP applies the tarpit to new or recently seen IP addresses.
@@ -52,7 +60,7 @@ func (p *tarpit) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	if !ok {
 		p.visits[ip] = visit{first: now, last: now}
 		p.mu.Unlock()
-		reject(rw, tarpitFor)
+		p.reject(rw, tarpitFor)
 		return
 	}
 
@@ -62,7 +70,7 @@ func (p *tarpit) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	p.mu.Unlock()
 
 	if elapsed < tarpitFor {
-		reject(rw, tarpitFor-elapsed)
+		p.reject(rw, tarpitFor-elapsed)
 		return
 	}
 
@@ -77,8 +85,14 @@ func remoteIP(remoteAddr string) string {
 	return host
 }
 
-func reject(rw http.ResponseWriter, wait time.Duration) {
+func (p *tarpit) reject(rw http.ResponseWriter, wait time.Duration) {
 	seconds := int((wait + time.Second - 1) / time.Second)
 	rw.Header().Set("Retry-After", strconv.Itoa(seconds))
+	if strings.TrimSpace(p.html) != "" {
+		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		rw.WriteHeader(http.StatusTooManyRequests)
+		rw.Write([]byte(p.html))
+		return
+	}
 	http.Error(rw, http.StatusText(http.StatusTooManyRequests), http.StatusTooManyRequests)
 }
