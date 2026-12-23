@@ -95,14 +95,14 @@ func TestWhitespaceHTMLUsesDefaultResponse(t *testing.T) {
 }
 
 func TestLogsOnlyOn429(t *testing.T) {
-	old := os.Stderr
+	old := os.Stdout
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Stderr = w
+	os.Stdout = w
 	defer func() {
-		os.Stderr = old
+		os.Stdout = old
 		_ = r.Close()
 		_ = w.Close()
 	}()
@@ -125,7 +125,7 @@ func TestLogsOnlyOn429(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	os.Stderr = old
+	os.Stdout = old
 	output, err := io.ReadAll(r)
 	if err != nil {
 		t.Fatal(err)

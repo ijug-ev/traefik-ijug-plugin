@@ -61,7 +61,7 @@ func (p *tarpit) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	if !ok {
 		p.visits[ip] = visit{first: now, last: now}
 		p.mu.Unlock()
-		os.Stderr.WriteString("Initial request " + ip + "\n")
+		os.Stdout.WriteString("Initial request " + ip + "\n")
 		p.reject(rw, tarpitFor)
 		return
 	}
@@ -72,7 +72,7 @@ func (p *tarpit) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	p.mu.Unlock()
 
 	if elapsed < tarpitFor {
-		os.Stderr.WriteString("Early request " + ip + "\n")
+		os.Stdout.WriteString("Early request " + ip + "\n")
 		p.reject(rw, tarpitFor-elapsed)
 		return
 	}
